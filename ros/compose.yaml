@@ -1,0 +1,24 @@
+# The livedetect ROS 2 graph on the drone clip:
+#   docker compose -f ros/compose.yaml up --build
+#   CAMERA_SOURCE=cv:/app/assets/drone_close.mp4 docker compose -f ros/compose.yaml up
+# Recorded runs (record:=true bag:=/bags/<name>) land in ./bags on the host.
+services:
+  ros:
+    build:
+      context: ..
+      dockerfile: ros/Dockerfile
+    image: livedetect-ros:dev
+    command:
+      - ros2
+      - launch
+      - livedetect_bringup
+      - livedetect.launch.py
+      - source:=${CAMERA_SOURCE:-cv:/app/assets/drone_far.mp4}
+      - detector:=${LIVEDETECT_DETECTOR:-drone}
+    volumes:
+      - ../clips:/clips:ro
+      - ../bags:/bags
+    # ROS processes shut down on SIGINT (Ctrl-C): the recorder then finishes
+    # writing the bag. docker stop sends SIGTERM unless told otherwise.
+    stop_signal: SIGINT
+    stop_grace_period: 30s

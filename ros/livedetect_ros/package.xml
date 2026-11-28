@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>livedetect_ros</name>
+  <version>0.2.0</version>
+  <description>Python nodes for livedetect: a camera on any livedetect source, the detector, and a latency probe</description>
+  <maintainer email="nanxingnick.deng@tum.de">Nick Deng</maintainer>
+  <license>MIT</license>
+
+  <!-- livedetect itself and onnxruntime are installed with pip; neither has a rosdep key. -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>livedetect_interfaces</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

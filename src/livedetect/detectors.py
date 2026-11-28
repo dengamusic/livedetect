@@ -337,8 +337,9 @@ def parse_grid(text: str) -> tuple[int, int]:
 
 
 def make_detector(
-    name: str, score_threshold: float = 0.4, tiles: tuple[int, int] = (1, 1)
+    name: str, score_threshold: float = 0.4, tiles: tuple[int, int] = (1, 1), threads: int = 0
 ) -> Detector:
+    """`threads` limits the drone network's CPU threads; 0 lets onnxruntime use every core."""
     if name == "motion":
         if tiles != (1, 1):
             # It compares each frame with a remembered background of the same size.
@@ -347,7 +348,9 @@ def make_detector(
     if name == "drone":
         from livedetect.models import fetch
 
-        network: Detector = OnnxYoloDetector(fetch("drone"), score_threshold=score_threshold)
+        network: Detector = OnnxYoloDetector(
+            fetch("drone"), score_threshold=score_threshold, threads=threads
+        )
     elif name in TorchvisionDetector._MODELS:
         network = TorchvisionDetector(model=name, score_threshold=score_threshold)
     else:

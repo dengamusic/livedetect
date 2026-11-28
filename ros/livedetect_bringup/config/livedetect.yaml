@@ -1,0 +1,40 @@
+# Parameters of every node in the graph. The source and the detector are
+# chosen with launch arguments (source:=..., detector:=...).
+/camera/camera:
+  ros__parameters:
+    frame_id: camera_optical_frame
+    horizontal_fov_deg: 60.0    # the demo clips are not calibrated
+
+/livedetect/detector:
+  ros__parameters:
+    score_threshold: 0.4
+    # "3x2" also runs the network on six overlapping tiles: finds drones about
+    # half the size, at seven network runs per frame. Can be changed live:
+    #   ros2 param set /livedetect/detector tiles 3x2
+    tiles: "1x1"
+    # CPU threads for the drone network. 0 lets onnxruntime take every core,
+    # and the camera and tracking nodes then miss frames; see the README for
+    # the measurements behind 4 (on 8 cores).
+    threads: 4
+
+/livedetect/tracker:
+  ros__parameters:
+    gate_px: 20.0         # how far a detection may be from a track's prediction
+    gate_px_s: 450.0      # ... plus this much per second since the last frame
+    confirm_hits: 3       # detections before a track is reported
+    max_coast_s: 0.5      # how long a track survives without a detection
+    alpha: 0.6            # how strongly a detection corrects position
+    beta: 0.3             # ... and velocity
+    max_gap_s: 1.0        # a longer pause between frames drops every track
+
+/livedetect/follow:
+  ros__parameters:
+    fill: 0.25            # share of the view's height the target fills
+    max_zoom: 6.0
+    pan_time_s: 0.25
+    zoom_time_s: 0.8
+    max_pan: 1.5          # frame widths per second
+    hold_s: 1.0           # wait this long after losing the target
+    view_width: 480       # pixels, follow/image
+    frame_id: follow_optical_frame
+    image_buffer: 30      # frames kept to find the image a TrackArray belongs to

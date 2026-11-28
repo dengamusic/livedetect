@@ -80,3 +80,54 @@ jobs:
       - name: Logs
         if: always()
         run: docker compose logs --tail 100
+
+  # The ROS 2 packages, built and tested inside a ROS 2 Jazzy container:
+  # gtest (C++ tracker, tracking camera, components), pytest (Python nodes)
+  # and launch_testing (the whole graph, and the recorded run played back).
+  ros:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies (rosdep from package.xml, then pip)
+        run: ros/install_deps.sh
+      - name: Download the drone model
+        run: python3 -m livedetect.models
+      - name: Build
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --base-paths ros --cmake-args -DCMAKE_BUILD_TYPE=Release \
+            --event-handlers console_cohesion+
+      - name: Test
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon test --base-paths ros --return-code-on-test-failure \
+            --event-handlers console_cohesion+
+      - name: Test results
+        if: always()
+        run: colcon test-result --verbose
+
+  # The Docker image and the launch file on the drone clip, checked from
+  # outside through `ros2 topic echo`.
+  ros-docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and start
+        run: docker compose -f ros/compose.yaml up --build -d
+      - name: The drone is tracked and followed
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose -f ros/compose.yaml exec -T ros /app/ros/entrypoint.sh \
+                timeout 5 ros2 topic echo --once /livedetect/follow/view | grep -E 'target_id: [1-9]'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Logs
+        if: always()
+        run: docker compose -f ros/compose.yaml logs --tail 50

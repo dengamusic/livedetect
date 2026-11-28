@@ -119,6 +119,210 @@ jitter buffer: `gst:rtspsrc location=rtsp://… latency=100 ! decodebin`.
 | `GET /controls`    | The state of the switches                                       |
 | `POST /controls`   | `{"detector_delay_ms": 300}`, `{"camera_cut": true}`, `{"queue": true}`, `{"tiles": "3x2"}`; 403 without `--controls` |
 
+## ROS 2
+
+`ros/` holds four ROS 2 Jazzy packages that run the same detection, tracking
+and tracking camera as a ROS graph. The detector stays in Python and calls this
+package's `detect(image)`. The tracker and the tracking camera are C++ ports,
+written as rclcpp components and checked against the Python originals frame
+by frame.
+
+| Package                 | Language       | Contents                                                          |
+|-------------------------|----------------|-------------------------------------------------------------------|
+| `livedetect_interfaces` | messages       | `Track`, `TrackArray`, `View`                                     |
+| `livedetect_ros`        | Python, rclpy  | `camera` and `detector` nodes, and a `latency` probe               |
+| `livedetect_tracking`   | C++, rclcpp    | `TrackerNode` and `FollowNode` components, the algorithms, gtests |
+| `livedetect_bringup`    | launch         | Launch files, parameters, a recorded run, the end-to-end tests    |
+
+```bash
+docker compose -f ros/compose.yaml up --build     # ROS 2 Jazzy, the drone clip, the drone model
+```
+
+In a second terminal, `/app/ros/entrypoint.sh` runs a command with the workspace sourced:
+
+```bash
+docker compose -f ros/compose.yaml exec ros /app/ros/entrypoint.sh ros2 topic echo /livedetect/follow/view
+docker compose -f ros/compose.yaml exec ros /app/ros/entrypoint.sh ros2 param set /livedetect/detector tiles 3x2
+docker compose -f ros/compose.yaml exec ros /app/ros/entrypoint.sh ros2 run livedetect_ros latency --ros-args -p duration_s:=60
+```
+
+Without Docker, on Ubuntu 24.04 with ROS 2 Jazzy: `sudo ros/install_deps.sh`
+from the repository root (rosdep for what the `package.xml` files list, then
+livedetect and onnxruntime into the system Python with pip, as the image
+does), then `colcon build --base-paths ros` and `source install/setup.bash`.
+
+### Node graph
+
+```mermaid
+flowchart LR
+    camera["/camera/camera<br/>Python"]
+    detector["/livedetect/detector<br/>Python, YOLOv5s ONNX"]
+    subgraph container["/livedetect/tracking_container: one process, intra-process"]
+        tracker["/livedetect/tracker<br/>C++"]
+        follow["/livedetect/follow<br/>C++"]
+    end
+    camera -- "image_raw, camera_info" --> detector
+    camera -- "image_raw, camera_info" --> follow
+    detector -- "detections" --> tracker
+    tracker -- "track_states" --> follow
+    tracker -- "tracks" --> out1(("out"))
+    follow -- "follow/view, follow/image,<br/>image_annotated, tf" --> out2(("out"))
+```
+
+| Topic                          | Type                                | From      | QoS                              | Rate      |
+|--------------------------------|-------------------------------------|-----------|----------------------------------|-----------|
+| `/camera/image_raw`            | `sensor_msgs/Image`, bgr8           | camera    | best effort, keep last 5         | 30 Hz     |
+| `/camera/camera_info`          | `sensor_msgs/CameraInfo`            | camera    | best effort, keep last 5         | 30 Hz     |
+| `/livedetect/detections`       | `vision_msgs/Detection2DArray`      | detector  | reliable, keep last 10           | 6.3 Hz¹   |
+| `/livedetect/tracks`           | `vision_msgs/Detection2DArray`      | tracker   | reliable, keep last 10           | 6.3 Hz¹   |
+| `/livedetect/track_states`     | `livedetect_interfaces/TrackArray`  | tracker   | reliable, keep last 10           | 6.3 Hz¹   |
+| `/livedetect/follow/view`      | `livedetect_interfaces/View`        | follow    | reliable, keep last 10           | 6.3 Hz¹   |
+| `/livedetect/follow/image`     | `sensor_msgs/Image`                 | follow    | best effort, keep last 5         | ≤ tracks² |
+| `/livedetect/image_annotated`  | `sensor_msgs/Image`                 | follow    | best effort, keep last 5         | ≤ tracks² |
+| `/livedetect/follow/point`     | `geometry_msgs/PointStamped`        | you       | reliable, keep last 10           | on click  |
+| `/tf`                          | `camera_optical_frame` → `follow_optical_frame` | follow | default             | 6.3 Hz¹   |
+| `/tf_static`                   | `camera_link` → `camera_optical_frame` | launch | latched                        | once      |
+
+¹ With the drone detector, measured as below; 30 Hz with the motion detector.
+² One picture per `TrackArray` whose frame reached the follow component, and
+only while something subscribes.
+
+Video is best effort: a late frame is worth less than the next one. The
+detector subscribes with a history of one, so while it works on a frame, newer
+ones replace each other and it always gets the newest; frames are dropped,
+never queued, as in the HTTP service. Everything derived from video is small,
+and the next stage needs every message: reliable. Every message carries the
+header of the frame it came from, so the tracker runs on capture time and the
+follow component finds the frame a `TrackArray` belongs to by its stamp.
+
+`tracks` is the standard message for other tools; `track_states` adds what
+`Detection2D` has no field for (velocity, hit count, coasting), which the
+follow component needs. `follow/image` and `image_annotated` are drawn only
+while something subscribes to them.
+
+**Frames.** `camera_link` → `camera_optical_frame` is the usual static optical
+rotation. `follow_optical_frame` is the orientation a camera on a pan-tilt
+mount at the same place would need to look at the centre of the tracking
+view: pan and tilt from the pinhole model in `camera_info`, published with the
+frame's stamp. `follow/view` carries the same angles, and the window in pixels.
+
+**Parameters** are declared with defaults in each node and set in
+[config/livedetect.yaml](ros/livedetect_bringup/config/livedetect.yaml).
+`tiles` can be changed while the detector runs; the rest are read once. The
+launch file takes `source`, `detector`, `camera:=false` with `image` and
+`camera_info` (to run on a camera you already have), `params_file`,
+`use_sim_time`, `record` and `bag`.
+
+### Measured
+
+Every number here comes from `ros2 run livedetect_ros latency`, run in the
+Docker image on an Apple M1 Pro (Docker Desktop, 8 CPUs, 7.7 GiB) on
+`drone_far.mp4` (960 × 544, 30 fps), over 60 s after a 10 s warm-up. Age is
+the arrival time minus the stamp of the frame the message came from: the whole
+way from the camera, through every earlier stage.
+
+With the drone detector (YOLOv5s, ONNX, 4 threads):
+
+| Topic                      | Messages | Rate (Hz) | Age p50 (ms) | Age p95 (ms) | Age max (ms) |
+|----------------------------|---------:|----------:|-------------:|-------------:|-------------:|
+| `/camera/image_raw`        | 1273     | 21.2      | 5            | 7            | 13           |
+| `/livedetect/detections`   | 381      | 6.3       | 179          | 250          | 316          |
+| `/livedetect/tracks`       | 380      | 6.3       | 180          | 251          | 316          |
+| `/livedetect/follow/view`  | 380      | 6.3       | 180          | 251          | 316          |
+| `/livedetect/follow/image` | 318      | 5.3       | 182          | 255          | 319          |
+
+The network takes 152 to 170 ms a frame on this machine (median 154 ms), so
+the detector runs at 6.3 Hz and each result is about 180 ms old when it
+arrives. The C++ tracker and follow components add 1 ms at the median. The
+same model in a plain `python:3.12-slim` container on the same machine takes
+145 ms a frame, so the time is the network's, not the ROS graph's.
+
+With the motion detector (no network), the graph keeps up with every frame:
+
+| Topic                      | Messages | Rate (Hz) | Age p50 (ms) | Age p95 (ms) | Age max (ms) |
+|----------------------------|---------:|----------:|-------------:|-------------:|-------------:|
+| `/camera/image_raw`        | 1798     | 30.0      | 6            | 6            | 10           |
+| `/livedetect/detections`   | 1800     | 30.0      | 13           | 15           | 23           |
+| `/livedetect/tracks`       | 1800     | 30.0      | 15           | 16           | 27           |
+| `/livedetect/follow/view`  | 1800     | 30.0      | 15           | 16           | 27           |
+| `/livedetect/follow/image` | 1800     | 30.0      | 16           | 17           | 28           |
+
+From capture to tracks is 15 ms at the median and 16 ms at p95, with two
+Python processes passing 1.5 MB frames and the C++ container.
+
+**Why the detector gets 4 threads.** By default onnxruntime takes every core.
+The camera node still publishes 30 frames a second, but the other processes
+are starved and read few of them. Runs of 45 to 60 s, same setup:
+
+| onnxruntime threads | Tracks | Camera frames reaching a subscriber | `follow/image` | Age p50 / p95 |
+|---------------------|-------:|------------------------------------:|---------------:|--------------:|
+| all 8 (default)     | 5.8 Hz | 6.8 Hz                              | 3.8 Hz         | 171 / 279 ms  |
+| 4                   | 6.4 Hz | 20.9 Hz                             | 5.6 Hz         | 182 / 252 ms  |
+| 2                   | 3.4 Hz | 29.7 Hz                             | 3.4 Hz         | 312 / 327 ms  |
+
+Four threads give more tracks a second and three times the frames to
+everyone else, for the same latency. A larger Fast DDS shared-memory segment,
+tried first, did not help (7.3 Hz): the frames were not lost in transport but
+never read by a starved process. The probe's ages are only meaningful live;
+during a replay the stamps are from the recording.
+
+### Recording and replay
+
+```bash
+# Record a run (camera, detections, tracks, view, tf) into ./bags/run1; Ctrl-C stops it
+docker compose -f ros/compose.yaml run --rm ros ros2 launch livedetect_bringup livedetect.launch.py \
+    source:=cv:/app/assets/drone_far.mp4 detector:=drone record:=true bag:=/bags/run1
+# Play the recorded camera back on its own clock; detector, tracker and follow run again
+docker compose -f ros/compose.yaml run --rm ros ros2 launch livedetect_bringup replay.launch.py bag:=/bags/run1
+```
+
+Recordings are MCAP with zstd compression. A 25 s run recorded this way is
+240 MiB and holds 497 of the 745 camera frames: the recorder is one more
+subscriber competing for the CPU the detector takes, and drops what it cannot
+keep up with. Played back, the detector, tracker and follow run again on the
+bag's clock (`use_sim_time`) at 6.4 Hz.
+
+A detections-only cut of a 21 s run is committed in
+[bags/drone_far_detections](ros/livedetect_bringup/bags/drone_far_detections)
+(368 KiB: 635 camera infos, 133 detection arrays). It plays into the C++
+components with no model and no images, so it is the same input every time;
+the replay launch test uses it:
+
+```bash
+ros2 launch livedetect_bringup replay.launch.py detect:=false \
+    bag:=$(ros2 pkg prefix livedetect_bringup)/share/livedetect_bringup/bags/drone_far_detections
+```
+
+It was cut from a full recording with
+`ros2 bag convert -i <full bag> -o ros/livedetect_bringup/bags/cut_detections.yaml`.
+
+### Tests
+
+`colcon test` runs 28 test cases in three frameworks:
+
+- **gtest** (16): the tracker and the tracking camera on their own; the two
+  components loaded by class name, as `component_container` loads them, and
+  driven over real topics; and a parity test that feeds both C++ ports the
+  detections livedetect's Python tracker and follower saw on 240 frames of the
+  generated scene (with missed frames, a click and a pause) and expects the
+  same 618 track states and the same view, to 1e-6 pixels.
+  [make_golden.py](ros/livedetect_tracking/test/make_golden.py) writes that data.
+- **pytest** (7): message conversion, the camera's images and camera info, and
+  the detector on the generated scene and on the drone clip.
+- **launch_testing** (5): the whole graph from the launch file, checked for
+  every node, tracks, a locked view, the tf chain from `camera_link` to the
+  tracking view, the pictures, and a clean exit; and the recorded run played
+  back into the C++ components, which must lock onto the drone again.
+
+```bash
+docker compose -f ros/compose.yaml run --rm ros colcon test --base-paths /app/ros --event-handlers console_cohesion+
+```
+
+GitHub Actions builds and tests the packages inside a `ros:jazzy-ros-base`
+container, installing dependencies from the `package.xml` files with rosdep,
+and starts the Docker image and checks that it locks onto the drone.
+
+## Tracking camera
 ## Tracking camera
 
 A real tracking camera sits on a motorised mount with a zoom lens. Here the
@@ -232,7 +436,8 @@ is in the cache (`python -m livedetect.models`).
 On every push, GitHub Actions (`.github/workflows/ci.yml`) runs lint and the
 tests, then builds the Docker image, starts both containers, checks that a
 drone is being tracked and that the switches answer, stops the camera and
-checks that the service reports the loss and recovers.
+checks that the service reports the loss and recovers. Two more jobs build
+and test the ROS 2 packages; see [ROS 2](#ros-2).
 
 ## Limits
 
@@ -252,6 +457,13 @@ checks that the service reports the loss and recovers.
   of viewers; more would want a production WSGI server in front.
 - Stopping can take up to the source's 3 s read timeout if the camera is
   already dead.
+- The ROS 2 camera and detector are Python processes, so each 1.5 MB frame is
+  copied to every subscriber. A C++ camera driver loaded into the tracking
+  container would hand frames over without a copy.
+- `follow_optical_frame` is where a pan-tilt camera would point; the picture on
+  `follow/image` is a crop of the fixed camera, which is the same only near
+  the centre of the frame. Pan and tilt use a 60° field of view, because the
+  clips are not calibrated.
 
 ## Credits
 

@@ -7,3 +7,6 @@ build/
 dist/
 clips/*
 !clips/.gitkeep
+
+# Runs recorded by the ROS 2 container (ros/compose.yaml)
+/bags/

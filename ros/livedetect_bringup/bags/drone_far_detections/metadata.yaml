@@ -1,0 +1,66 @@
+rosbag2_bagfile_information:
+  version: 9
+  storage_identifier: mcap
+  duration:
+    nanoseconds: 21115866538
+  starting_time:
+    nanoseconds_since_epoch: 1795867864967337344
+  message_count: 768
+  topics_with_message_count:
+    - topic_metadata:
+        name: /camera/camera_info
+        type: sensor_msgs/msg/CameraInfo
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 10
+            reliability: best_effort
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: ""
+      message_count: 635
+    - topic_metadata:
+        name: /livedetect/detections
+        type: vision_msgs/msg/Detection2DArray
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 10
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: ""
+      message_count: 133
+  compression_format: ""
+  compression_mode: ""
+  relative_file_paths:
+    - drone_far_detections_0.mcap
+  files:
+    - path: drone_far_detections_0.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1795867864967337344
+      duration:
+        nanoseconds: 21115866538
+      message_count: 1536
+  custom_data: ~
+  ros_distro: jazzy

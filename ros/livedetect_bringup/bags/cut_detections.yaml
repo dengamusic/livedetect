@@ -1,0 +1,6 @@
+# Keeps what the tracking components need from a full recording:
+#   ros2 bag convert -i <full bag> -o ros/livedetect_bringup/bags/cut_detections.yaml
+output_bags:
+- uri: drone_far_detections
+  storage_id: mcap
+  topics: [/camera/camera_info, /livedetect/detections]
